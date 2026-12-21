@@ -118,6 +118,10 @@ svg{flex:none}
 .pin-lbl{display:flex;align-items:center;gap:6px;font-size:.72rem;font-weight:800;color:var(--accent);text-transform:uppercase;letter-spacing:.06em;padding:10px 14px 0}
 .pin-lbl svg{width:14px;height:14px}
 .mini svg{width:14px;height:14px;vertical-align:-2px;margin-right:3px}
+.vac{background:var(--accent-soft);color:var(--accent);border-radius:16px;padding:12px 14px;margin-bottom:10px;display:flex;flex-direction:column;gap:8px}
+.vac b{font-size:1rem}
+.vac span{font-size:.86rem;font-weight:700;opacity:.9}
+.vac .btn{align-self:flex-start}
 .tip{display:flex;align-items:center;gap:8px;background:var(--accent-soft);color:var(--accent);border-radius:12px;padding:8px 8px 8px 12px;font-size:.84rem;font-weight:700;margin-bottom:8px}
 .tip span{flex:1}
 .tip button{border:0;background:none;color:inherit;width:30px;height:30px;display:grid;place-items:center}
@@ -444,7 +448,19 @@ function dueYmd(t){
   if (f.unit === 'm') return shiftMonths(t.lastDone, f.n);
   return shiftMonths(t.lastDone, f.n * 12);
 }
-function taskDue(t){ const d = dueYmd(t); return d ? daysFromToday(d) : 0; }
+/* mode vacances : chaque tâche en pause garde pausedAt (jour du départ) et pauseUntil (retour prévu ou null).
+   Pendant la pause, le temps est figé ; au retour, lastDone est décalé du nombre de jours d'absence. */
+function daysBetween(a, b){ return Math.round((parseYmd(b) - parseYmd(a)) / DAY); }
+function vacation(){
+  const t = S.tasks.find(t => t.pausedAt);
+  return t ? {since: t.pausedAt, until: t.pauseUntil || null} : null;
+}
+function pauseEnd(t){ const today = todayYmd(); return t.pauseUntil && t.pauseUntil < today ? t.pauseUntil : today; }
+function taskDue(t){
+  const d = dueYmd(t); if (!d) return 0;
+  if (t.pausedAt && t.lastDone){ const off = daysBetween(t.pausedAt, pauseEnd(t)); if (off > 0) return daysFromToday(dueYmd({...t, lastDone: shiftDays(t.lastDone, off)})); }
+  return daysFromToday(d);
+}
 function taskStatus(t, dl){ if (t.flex && dl <= 0) return 'flex'; return dl < 0 ? 'late' : dl === 0 ? 'soon' : 'ok'; }
 function dueShort(t, dl){
   if (!t.lastDone) return 'à faire';
@@ -484,7 +500,7 @@ const isDue = t => taskDue(t) <= 0;
 const isBuyTask = t => /^\s*acheter\b/i.test(t.name || '');
 function buyReminders(){ return S.tasks.filter(t => isBuyTask(t) && taskDue(t) <= 3).sort((a,b) => taskDue(a) - taskDue(b)); }
 function counts(){
-  const due = S.tasks.filter(t => !t.flex && isDue(t)).length;
+  const due = vacation() ? 0 : S.tasks.filter(t => !t.flex && isDue(t)).length;
   const urgent = S.food.filter(f => f.exp && daysFromToday(f.exp) <= 3).length;
   const shop = S.shop.filter(x => !x.done).length + buyReminders().length;
   return {due, urgent, shop};
@@ -605,6 +621,10 @@ function renderMenage(){
   const rooms = sortedRooms();
   if (S.pin && !rooms.some(r => r.id === S.pin)) S.pin = null;
   let h = '';
+  const vac = vacation();
+  if (vac) h += `<div class="vac"><b>En vacances depuis le ${esc(fmtDate(vac.since))}</b>
+    <span>Les tâches sont en pause${vac.until ? ' jusqu’au ' + esc(fmtDate(vac.until)) : ''} : rien ne passera en retard.</span>
+    <button type="button" class="btn primary" data-act="vac-end">Je suis rentrée</button></div>`;
   if (S.swipeTip) h += `<div class="tip"><span>Astuce : glisse une ligne vers la droite pour la cocher.</span><button type="button" data-act="tip-close" aria-label="Fermer l'astuce">${I.x}</button></div>`;
   h += '<div class="rooms">';
   const pinned = rooms.find(r => r.id === S.pin);
@@ -628,7 +648,7 @@ function roomCard(r, i, todo, isPinned){
     <button type="button" class="room-head" data-act="${isPinned ? 'noop' : 'room'}" data-id="${esc(r.id)}" aria-expanded="${open}">
       <span class="tint" style="background:${tint}"></span>
       <span class="room-txt"><span class="room-name">${esc(r.name)}</span><span class="room-bar"><i style="width:${pct ?? 0}%;background:${col}"></i></span></span>
-      ${due.length ? `<span class="count late">${due.length} à faire</span>` : `<span class="count ok">à jour</span>`}
+      ${vacation() ? `<span class="count ok">en pause</span>` : due.length ? `<span class="count late">${due.length} à faire</span>` : `<span class="count ok">à jour</span>`}
       ${isPinned ? '' : `<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>`}
     </button>`;
   if (!open) return h + '</div>';
@@ -786,10 +806,12 @@ async function markDone(id, opts){
   opts = opts || {};
   const t = S.tasks.find(t => t.id === id); if (!t || !canWrite()) return;
   const prev = {lastDone: t.lastDone || null, lastBy: t.lastBy || null, history: t.history || [], skipped: !!t.skipped};
+  if (t.pausedAt){ prev.pausedAt = t.pausedAt; prev.pauseUntil = t.pauseUntil || null; }
   const day = opts.day || todayYmd();
   const data = opts.skip
     ? {lastDone: todayYmd(), skipped: true}
     : {lastDone: day, lastBy: S.myId || null, skipped: false, history: [{d: day, by: S.myId || null}, ...prev.history].slice(0, 12)};
+  if (t.pausedAt){ data.pausedAt = null; data.pauseUntil = null; }
   if (!(await run(db.collection('tasks').doc(id).update(data)))) return;
   const undo = {label: 'Annuler', fn: () => run(db.collection('tasks').doc(id).update(prev))};
   if (opts.skip) toast('Passée pour cette fois', [undo]);
@@ -800,7 +822,7 @@ async function setDoneDate(id, v){
   const t = S.tasks.find(t => t.id === id); if (!t || !canWrite()) return;
   const h = [...(t.history || [])];
   if (h[0] && h[0].d === t.lastDone) h[0] = {...h[0], d: v}; else h.unshift({d: v, by: S.myId || null});
-  if (await run(db.collection('tasks').doc(id).update({lastDone: v, skipped: false, lastBy: t.lastBy || S.myId || null, history: h.slice(0, 12)})))
+  if (await run(db.collection('tasks').doc(id).update({lastDone: v, skipped: false, lastBy: t.lastBy || S.myId || null, history: h.slice(0, 12), ...(t.pausedAt ? {pausedAt: null, pauseUntil: null} : {})})))
     toast('Notée ' + (daysFromToday(v) === -1 ? 'pour hier' : 'au ' + fmtDate(v)));
 }
 function tapDone(btn, id){
@@ -1205,6 +1227,40 @@ async function setupJoin(btn){
   setupBusy = false;
 }
 
+let vacBusy = false;
+async function vacStart(until){
+  if (vacBusy || !canWrite() || vacation()) return;
+  const today = todayYmd();
+  if (until && until <= today) until = null;
+  vacBusy = true;
+  const batch = fs.batch();
+  for (const t of S.tasks) batch.update(db.collection('tasks').doc(t.id), {pausedAt: today, pauseUntil: until || null});
+  const ok = await run(batch.commit());
+  vacBusy = false;
+  if (ok) toast('Bonnes vacances ! Les tâches sont en pause.');
+}
+async function vacEnd(auto){
+  if (vacBusy || !canWrite() || !vacation()) return;
+  vacBusy = true;
+  const batch = fs.batch();
+  let off = 0;
+  for (const t of S.tasks){
+    if (!t.pausedAt) continue;
+    const o = Math.max(0, daysBetween(t.pausedAt, pauseEnd(t)));
+    off = Math.max(off, o);
+    const data = {pausedAt: null, pauseUntil: null};
+    if (t.lastDone && o) data.lastDone = shiftDays(t.lastDone, o);
+    batch.update(db.collection('tasks').doc(t.id), data);
+  }
+  const ok = await run(batch.commit());
+  vacBusy = false;
+  if (ok) toast((auto ? 'Fin des vacances' : 'Bon retour') + ' ! Tâches décalées de ' + (off ? spanLong(off) : '0 jour') + '.');
+}
+/* retour automatique à la date prévue (seulement sur des données confirmées par le serveur) */
+function vacAutoEnd(){
+  const v = vacation();
+  if (v && v.until && v.until <= todayYmd() && !S.readOnly) vacEnd(true);
+}
 function settingsSheet(){
   openSheet({
     title: 'Réglages',
@@ -1212,6 +1268,13 @@ function settingsSheet(){
       <div class="field"><span class="lbl">Code de la maison</span><div class="codebox">${esc(HOUSE || '')}</div>
         <div class="add-row"><button type="button" class="chip" data-act="share-invite">Envoyer l'invitation</button><button type="button" class="chip" data-act="copy-invite">Copier le lien</button></div>
         <span class="help">Garde ce code pour vous deux : il donne accès à vos listes.</span></div>
+      ${vacation()
+        ? `<div class="field"><span class="lbl">Mode vacances</span><span class="help">En pause depuis le ${esc(fmtDate(vacation().since))}${vacation().until ? ', retour prévu le ' + esc(fmtDate(vacation().until)) : ''}.</span>
+            <button type="button" class="btn primary wide" data-act="vac-end">Je suis rentrée</button></div>`
+        : `<div class="field"><span class="lbl">Mode vacances</span>
+            <label for="vac-until" class="help">Retour prévu (facultatif)</label><input id="vac-until" type="date" min="${shiftDays(todayYmd(), 1)}">
+            <button type="button" class="btn sun wide" data-act="vac-start">Je pars en vacances</button>
+            <span class="help">Met toutes les tâches en pause, pour toute la maison. Au retour, elles reprennent là où elles en étaient.</span></div>`}
       <button type="button" class="btn danger wide" id="leave">Quitter la maison sur ce téléphone</button>`,
     foot: `<button type="button" class="btn grow" data-act="close">Fermer</button><button type="submit" class="btn primary grow">Enregistrer</button>`,
     onSubmit: form => {
@@ -1233,6 +1296,8 @@ document.addEventListener('click', e => {
   else if (a === 'copy-invite') copyInvite();
   else if (a === 'share-invite') shareInvite();
   else if (a === 'settings'){ if (HOUSE) settingsSheet(); }
+  else if (a === 'vac-start'){ const u = $('#vac-until'); const v = u && /^\d{4}-\d{2}-\d{2}$/.test(u.value) ? u.value : null; closeSheet(); vacStart(v); }
+  else if (a === 'vac-end'){ closeSheet(); vacEnd(false); }
   else if (a === 'reload') location.reload();
 });
 
@@ -1248,14 +1313,14 @@ function connect(code){
   const allOk = () => names.every(n => confirmed[n]);
   setSync('Connexion…');
   S._day = todayYmd();
-  setInterval(() => { const d = todayYmd(); if (d !== S._day){ S._day = d; render(); } }, 60000);
+  setInterval(() => { const d = todayYmd(); if (d !== S._day){ S._day = d; render(); if (allOk()) vacAutoEnd(); } }, 60000);
   const timer = setTimeout(() => { if (!allOk()) setSync('Hors ligne', 'warn'); }, 10000);
   for (const name of names){
     root.collection(name).onSnapshot({includeMetadataChanges: true}, snap => {
       S[name] = snap.docs.map(d => ({id: d.id, ...d.data()}));
       S.got[name] = true;
       confirmed[name] = !snap.metadata.fromCache;
-      if (allOk()){ clearTimeout(timer); setSync('Synchronisé', 'on'); }
+      if (allOk()){ clearTimeout(timer); setSync('Synchronisé', 'on'); if (name === 'tasks') vacAutoEnd(); }
       else if (snap.metadata.fromCache) setSync('Hors ligne', 'warn');
       render();
     }, err => {
