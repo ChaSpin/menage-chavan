@@ -321,6 +321,7 @@ details.more .field input,details.more .field textarea,details.more .field selec
       <div class="add-row">
         <button type="button" class="btn grow" data-act="quick-tomorrow" id="tomorrow-btn">Périme demain</button>
         <button type="button" class="btn sun grow" data-act="open-cal" id="cal-btn"></button>
+        <button type="submit" class="btn primary grow" id="store-btn" hidden>Ranger</button>
       </div>
       <p class="hint" id="add-hint">Plusieurs choses avec la même date ? Sépare-les par des virgules.</p>
     </form>
@@ -501,13 +502,16 @@ const isBuyTask = t => /^\s*acheter\b/i.test(t.name || '');
 function buyReminders(){ return S.tasks.filter(t => isBuyTask(t) && taskDue(t) <= 3).sort((a,b) => taskDue(a) - taskDue(b)); }
 function counts(){
   const due = vacation() ? 0 : S.tasks.filter(t => !t.flex && isDue(t)).length;
-  const urgent = S.food.filter(f => f.exp && daysFromToday(f.exp) <= 3).length;
+  const urgent = S.food.filter(f => foodDays(f) !== null && foodDays(f) <= 3).length;
   const shop = S.shop.filter(x => !x.done).length + buyReminders().length;
   return {due, urgent, shop};
 }
 
 /* ---------- food logic ---------- */
-const foodDays = f => f.exp ? daysFromToday(f.exp) : null;
+/* congélateur et Tupperware : jamais de date de péremption (une ancienne date enregistrée est ignorée) */
+const noExp = (place, tup) => place === 'congel' || !!tup;
+const foodNoExp = f => noExp(f.place, f.kind === 'tup');
+const foodDays = f => f.exp && !foodNoExp(f) ? daysFromToday(f.exp) : null;
 const foodStatus = d => d === null ? 'none' : d < 0 ? 'late' : d <= 3 ? 'soon' : 'ok';
 function foodShort(d, exp){
   if (d === null) return 'sans date';
@@ -585,7 +589,10 @@ function render(){
   $('#tup-btn').setAttribute('aria-pressed', S.tup);
   $('#tup-when').hidden = !S.tup;
   document.querySelectorAll('[data-act="tupday"]').forEach(b => b.setAttribute('aria-pressed', Number(b.dataset.v) === S.tupDay));
-  $('#tomorrow-btn').textContent = S.tup ? 'À manger demain' : 'Périme demain';
+  const nx = noExp(S.place, S.tup);
+  $('#tomorrow-btn').hidden = $('#cal-btn').hidden = nx;
+  $('#store-btn').hidden = !nx;
+  if (!$('#add-hint').classList.contains('flash')) $('#add-hint').textContent = addHint();
   renderTop(); renderMenage(); renderFood(); renderShop();
 }
 function renderTop(){
@@ -704,7 +711,7 @@ function renderFood(){
       return `<div class="row" data-swipe>
         <button type="button" class="check ${st === 'late' || st === 'soon' ? st : ''}" data-act="eat" data-id="${esc(f.id)}" aria-label="« ${esc(f.name)} » est fini">${I.check}</button>
         <button type="button" class="row-main" data-act="edit-food" data-id="${esc(f.id)}"><span class="row-title">${f.kind === 'tup' ? '<span class="pill tup" style="margin-right:6px;padding:2px 6px">' + I.tup + '</span>' : ''}${esc(f.name)}</span>${meta ? `<span class="row-meta">${esc(meta)}</span>` : ''}</button>
-        <span class="pill ${st}">${esc(foodShort(d, f.exp))}</span>
+        ${foodNoExp(f) ? '' : `<span class="pill ${st}">${esc(foodShort(d, f.exp))}</span>`}
       </div>`;
     }).join('')}</div>`;
   }
@@ -919,6 +926,7 @@ function roomEdit(room){
 async function addFood(names, exp){
   if (!canWrite()) return;
   const place = S.place, tup = S.tup, putOn = shiftDays(todayYmd(), tup ? -S.tupDay : 0), added = [];
+  const nx = noExp(place, tup); if (nx) exp = null;
   for (const name of names){
     const ref = db.collection('food').doc();
     const data = {name, place, exp, putOn, addedAt: Date.now(), addedBy: S.myId || null};
@@ -926,13 +934,13 @@ async function addFood(names, exp){
     if (await run(ref.set(data))) added.push(ref);
   }
   if (!added.length) return;
-  toast((added.length > 1 ? added.length + ' trucs rangés' : 'Rangé') + ' · ' + (exp ? fmtDate(exp) : 'sans date'),
+  toast((added.length > 1 ? added.length + ' trucs rangés' : 'Rangé') + (nx ? '' : ' · ' + (exp ? fmtDate(exp) : 'sans date')),
     [{label: 'Annuler', fn: async () => { for (const r of added) await run(r.delete()); }}]);
 }
-const HINT = 'Plusieurs choses avec la même date ? Sépare-les par des virgules.';
+const addHint = () => (noExp(S.place, S.tup) ? 'Plusieurs choses ?' : 'Plusieurs choses avec la même date ?') + ' Sépare-les par des virgules.';
 function flashHint(msg){
   const h = $('#add-hint'); h.textContent = msg; h.classList.add('flash');
-  setTimeout(() => { h.classList.remove('flash'); h.textContent = HINT; }, 2600);
+  setTimeout(() => { h.classList.remove('flash'); h.textContent = addHint(); }, 2600);
 }
 function needNames(){
   const names = splitNames($('#food-name').value);
@@ -946,7 +954,11 @@ function openAddCalendar(){
   openSheet({title: esc(names.join(', ')) + ' : jusqu’au…', body: `<div id="cal-box">${calHTML()}</div><p class="hint" style="margin-top:12px">Touche le jour écrit sur l'emballage.</p>`,
     foot: `<button type="button" class="btn grow" data-act="close">Annuler</button><button type="button" class="btn grow" data-act="add-nodate">Sans date</button>`});
 }
-$('#add-food').addEventListener('submit', e => { e.preventDefault(); if (needNames()) openAddCalendar(); });
+$('#add-food').addEventListener('submit', e => { 
+  e.preventDefault();
+  if (!noExp(S.place, S.tup)){ openAddCalendar(); return; }
+  const names = needNames(); if (names) commitAdd(names, null);
+});
 
 async function eat(id, btn){
   const f = S.food.find(f => f.id === id); if (!f || !canWrite()) return;
@@ -964,10 +976,10 @@ function foodSheet(f){
   const d = foodDays(f);
   openSheet({
     title: esc(f.name),
-    body: `<div class="info"><span class="pill ${foodStatus(d)}">${esc(foodLong(d, f.exp))}</span>${f.kind === 'tup' && f.putOn ? `<span class="pill tup">${esc(putLabel(f))}</span>` : ''}</div>
+    body: `<div class="info">${foodNoExp(f) ? '' : `<span class="pill ${foodStatus(d)}">${esc(foodLong(d, f.exp))}</span>`}${f.kind === 'tup' && f.putOn ? `<span class="pill tup">${esc(putLabel(f))}</span>` : ''}</div>
       <div class="field"><label for="f-name">Quoi</label><input id="f-name" name="name" maxlength="80" value="${esc(f.name)}"></div>
       <div class="field"><label for="f-place">Où</label><select id="f-place" name="place">${Object.entries(PLACES).map(([k,v]) => `<option value="${k}" ${k === f.place ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
-      <details class="more"><summary>${I.right}Changer la date (<span id="f-exp-label">${f.exp ? esc(fmtDate(f.exp)) : 'sans date'}</span>)</summary><div class="more-in">
+      <details class="more" id="f-exp-box" ${foodNoExp(f) ? 'hidden' : ''}><summary>${I.right}Changer la date (<span id="f-exp-label">${f.exp ? esc(fmtDate(f.exp)) : 'sans date'}</span>)</summary><div class="more-in">
         <div id="cal-box">${calHTML()}</div>
         <button type="button" class="link" data-act="cal-clear">Pas de date</button>
       </div></details>
@@ -979,11 +991,13 @@ function foodSheet(f){
     foot: `<button type="button" class="btn grow" data-act="close">Annuler</button><button type="submit" class="btn primary grow">Enregistrer</button>`,
     onSubmit: async form => {
       const name = form.name.value.trim().slice(0,80); if (!name) return;
-      const data = {name, place: form.place.value, exp: S.cal ? S.cal.sel : (f.exp || null), putOn: form.put.value || null, kind: form.tup.checked ? 'tup' : null};
+      const data = {name, place: form.place.value, exp: noExp(form.place.value, form.tup.checked) ? null : S.cal ? S.cal.sel : (f.exp || null), putOn: form.put.value || null, kind: form.tup.checked ? 'tup' : null};
       closeSheet();
       await run(db.collection('food').doc(f.id).update(data));
     }
   });
+  const form = $('#sheet form');
+  form.addEventListener('change', () => { $('#f-exp-box').hidden = noExp(form.place.value, form.tup.checked); });
   $('#f-del').addEventListener('click', () => { closeSheet(); eat(f.id); });
 }
 
