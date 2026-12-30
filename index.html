@@ -181,6 +181,10 @@ h2 .n{font-family:var(--body);font-size:.75rem;font-weight:800;color:var(--muted
 .filters::-webkit-scrollbar{display:none}
 .filters .chip{flex:none}
 .chip .c{opacity:.7;font-variant-numeric:tabular-nums}
+.step{display:inline-flex;align-items:center;background:var(--sunken);border-radius:999px}
+.step button{border:0;background:none;width:40px;height:40px;border-radius:50%;font-size:1.25rem;font-weight:800;color:var(--accent)}
+.step b{min-width:1.5em;text-align:center;font-variant-numeric:tabular-nums}
+.pk-lbl{font-weight:800;font-size:.88rem}
 .empty{background:var(--surface);border-radius:16px;padding:16px;box-shadow:var(--shadow);color:var(--muted);font-weight:600}
 .empty p{margin:0 0 8px}
 .note{background:var(--soon-soft);border-radius:12px;padding:10px 12px;font-size:.88rem;margin:10px 0 0}
@@ -317,6 +321,13 @@ details.more .field input,details.more .field textarea,details.more .field selec
           <button type="button" class="chip" data-act="tupday" data-v="1" aria-pressed="false">hier</button>
           <button type="button" class="chip" data-act="tupday" data-v="2" aria-pressed="false">avant-hier</button>
         </span>
+        <button type="button" class="chip" data-act="packs" id="packs-btn" aria-pressed="false" hidden>En paquets</button>
+      </div>
+      <div class="add-row" id="packs-box" hidden>
+        <span class="step"><button type="button" data-act="pk" data-k="pkN" data-v="-1" aria-label="Un paquet de moins">−</button><b id="pk-n"></b><button type="button" data-act="pk" data-k="pkN" data-v="1" aria-label="Un paquet de plus">+</button></span>
+        <span class="pk-lbl" id="pk-word"></span>
+        <span class="step"><button type="button" data-act="pk" data-k="pkPer" data-v="-1" aria-label="Un de moins par paquet">−</button><b id="pk-per"></b><button type="button" data-act="pk" data-k="pkPer" data-v="1" aria-label="Un de plus par paquet">+</button></span>
+        <span class="hint" id="pk-total"></span>
       </div>
       <div class="add-row">
         <button type="button" class="btn grow" data-act="quick-tomorrow" id="tomorrow-btn">Périme demain</button>
@@ -420,7 +431,7 @@ const S = {
   got: {rooms:false, tasks:false, food:false, shop:false},
   tab: 'menage', mview: store.get('chavan-mview', 'todo'), openRoom: store.get('chavan-open', null),
   pin: store.get('chavan-pin', null), swipeTip: store.get('chavan-swipe-tip', true),
-  place: 'frigo', filter: 'all', tup: false, tupDay: 0,
+  place: 'frigo', filter: 'all', tup: false, tupDay: 0, packs: false, pkN: 2, pkPer: 2,
   myId: null, readOnly: false, cal: null
 };
 let db = null;
@@ -512,6 +523,15 @@ function counts(){
 const noExp = (place, tup) => place === 'congel' || !!tup;
 const foodNoExp = f => noExp(f.place, f.kind === 'tup');
 const foodDays = f => f.exp && !foodNoExp(f) ? daysFromToday(f.exp) : null;
+/* paquets (congélateur) : packs = nombre de paquets restants, perPack = combien dans chacun */
+const clampPk = v => Math.max(1, Math.min(99, parseInt(v, 10) || 1));
+const packsOn = () => S.packs && S.place === 'congel';
+const packLabel = f => !f.packs ? '' : f.packs + ' ' + pl(f.packs, 'paquet', 'paquets') + (f.perPack > 1 ? ' de ' + f.perPack : '');
+/* « 6 steaks » en 3 paquets de 2 devient « Steaks » : sinon le 6 reste affiché quand il n'y en a plus que 4 */
+function packName(name, total){
+  const m = name.match(/^(\d+)\s+(.+)$/);
+  return m && Number(m[1]) === total ? m[2].charAt(0).toUpperCase() + m[2].slice(1) : name;
+}
 const foodStatus = d => d === null ? 'none' : d < 0 ? 'late' : d <= 3 ? 'soon' : 'ok';
 function foodShort(d, exp){
   if (d === null) return 'sans date';
@@ -592,6 +612,12 @@ function render(){
   const nx = noExp(S.place, S.tup);
   $('#tomorrow-btn').hidden = $('#cal-btn').hidden = nx;
   $('#store-btn').hidden = !nx;
+  $('#packs-btn').hidden = S.place !== 'congel';
+  $('#packs-btn').setAttribute('aria-pressed', S.packs);
+  $('#packs-box').hidden = !packsOn();
+  $('#pk-n').textContent = S.pkN; $('#pk-per').textContent = S.pkPer;
+  $('#pk-word').textContent = pl(S.pkN, 'paquet', 'paquets') + ' de';
+  $('#pk-total').textContent = '= ' + S.pkN * S.pkPer + ' en tout';
   if (!$('#add-hint').classList.contains('flash')) $('#add-hint').textContent = addHint();
   renderTop(); renderMenage(); renderFood(); renderShop();
 }
@@ -707,9 +733,9 @@ function renderFood(){
     if (!g.length) continue;
     h += `<h2>${label} <span class="n">${g.length}</span></h2><div class="list cards">${g.map(({f,d}) => {
       const st = foodStatus(d), place = PLACES[f.place] ? f.place : 'frigo';
-      const meta = [S.filter === 'all' ? PLACES_SHORT[place] : '', f.kind === 'tup' ? putLabel(f) : ''].filter(Boolean).join(' · ');
+      const meta = [S.filter === 'all' ? PLACES_SHORT[place] : '', packLabel(f), f.kind === 'tup' ? putLabel(f) : ''].filter(Boolean).join(' · ');
       return `<div class="row" data-swipe>
-        <button type="button" class="check ${st === 'late' || st === 'soon' ? st : ''}" data-act="eat" data-id="${esc(f.id)}" aria-label="« ${esc(f.name)} » est fini">${I.check}</button>
+        <button type="button" class="check ${st === 'late' || st === 'soon' ? st : ''}" data-act="eat" data-id="${esc(f.id)}" aria-label="${f.packs > 1 ? `Prendre un paquet de « ${esc(f.name)} »` : `« ${esc(f.name)} » est fini`}">${I.check}</button>
         <button type="button" class="row-main" data-act="edit-food" data-id="${esc(f.id)}"><span class="row-title">${f.kind === 'tup' ? '<span class="pill tup" style="margin-right:6px;padding:2px 6px">' + I.tup + '</span>' : ''}${esc(f.name)}</span>${meta ? `<span class="row-meta">${esc(meta)}</span>` : ''}</button>
         ${foodNoExp(f) ? '' : `<span class="pill ${st}">${esc(foodShort(d, f.exp))}</span>`}
       </div>`;
@@ -927,14 +953,17 @@ async function addFood(names, exp){
   if (!canWrite()) return;
   const place = S.place, tup = S.tup, putOn = shiftDays(todayYmd(), tup ? -S.tupDay : 0), added = [];
   const nx = noExp(place, tup); if (nx) exp = null;
+  const pk = packsOn() ? {packs: S.pkN, perPack: S.pkPer} : null;
   for (const name of names){
     const ref = db.collection('food').doc();
     const data = {name, place, exp, putOn, addedAt: Date.now(), addedBy: S.myId || null};
     if (tup) data.kind = 'tup';
+    if (pk) Object.assign(data, pk, {name: packName(name, pk.packs * pk.perPack)});
     if (await run(ref.set(data))) added.push(ref);
   }
   if (!added.length) return;
-  toast((added.length > 1 ? added.length + ' trucs rangés' : 'Rangé') + (nx ? '' : ' · ' + (exp ? fmtDate(exp) : 'sans date')),
+  if (pk){ S.packs = false; S.pkN = S.pkPer = 2; render(); }
+  toast((added.length > 1 ? added.length + ' trucs rangés' : 'Rangé') + (pk ? ' · ' + packLabel(pk) : nx ? '' : ' · ' + (exp ? fmtDate(exp) : 'sans date')),
     [{label: 'Annuler', fn: async () => { for (const r of added) await run(r.delete()); }}]);
 }
 const addHint = () => (noExp(S.place, S.tup) ? 'Plusieurs choses ?' : 'Plusieurs choses avec la même date ?') + ' Sépare-les par des virgules.';
@@ -960,8 +989,19 @@ $('#add-food').addEventListener('submit', e => {
   const names = needNames(); if (names) commitAdd(names, null);
 });
 
-async function eat(id, btn){
+/* un seul paquet sort du congélateur, les autres restent */
+async function takePack(f, btn){
+  if (btn){ if (btn.classList.contains('pop')) return; btn.classList.add('pop'); try { navigator.vibrate && navigator.vibrate(12); } catch(_){} await new Promise(r => setTimeout(r, REDUCE ? 0 : 350)); }
+  const left = f.packs - 1, ref = db.collection('food').doc(f.id);
+  if (!(await run(ref.update({packs: left})))){ if (btn) btn.classList.remove('pop'); return; }
+  toast('Un paquet sorti · reste ' + packLabel({packs: left, perPack: f.perPack}), [{label: 'Annuler', fn: () => {
+    const cur = S.food.find(x => x.id === f.id);
+    return run(ref.update({packs: (cur && cur.packs || left) + 1}));
+  }}]);
+}
+async function eat(id, btn, all){
   const f = S.food.find(f => f.id === id); if (!f || !canWrite()) return;
+  if (f.packs > 1 && !all) return takePack(f, btn);
   if (btn){ btn.classList.add('pop'); const row = btn.closest('.row'); if (row) row.classList.add('leaving'); try { navigator.vibrate && navigator.vibrate(12); } catch(_){} }
   await new Promise(r => setTimeout(r, btn && !REDUCE ? 350 : 0));
   const {id: _, ...data} = f;
@@ -979,6 +1019,10 @@ function foodSheet(f){
     body: `<div class="info">${foodNoExp(f) ? '' : `<span class="pill ${foodStatus(d)}">${esc(foodLong(d, f.exp))}</span>`}${f.kind === 'tup' && f.putOn ? `<span class="pill tup">${esc(putLabel(f))}</span>` : ''}</div>
       <div class="field"><label for="f-name">Quoi</label><input id="f-name" name="name" maxlength="80" value="${esc(f.name)}"></div>
       <div class="field"><label for="f-place">Où</label><select id="f-place" name="place">${Object.entries(PLACES).map(([k,v]) => `<option value="${k}" ${k === f.place ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+      <details class="more" id="f-packs-box" ${f.packs ? 'open' : ''} ${f.packs || f.place === 'congel' ? '' : 'hidden'}><summary>${I.right}En paquets</summary><div class="more-in">
+        <div class="field"><label for="f-packs">Nombre de paquets</label><input id="f-packs" name="packs" type="number" inputmode="numeric" min="0" max="99" value="${f.packs || ''}" placeholder="Pas en paquets"></div>
+        <div class="field"><label for="f-per">Combien par paquet</label><input id="f-per" name="per" type="number" inputmode="numeric" min="1" max="99" value="${f.perPack || ''}" placeholder="1"></div>
+      </div></details>
       <details class="more" id="f-exp-box" ${foodNoExp(f) ? 'hidden' : ''}><summary>${I.right}Changer la date (<span id="f-exp-label">${f.exp ? esc(fmtDate(f.exp)) : 'sans date'}</span>)</summary><div class="more-in">
         <div id="cal-box">${calHTML()}</div>
         <button type="button" class="link" data-act="cal-clear">Pas de date</button>
@@ -987,18 +1031,20 @@ function foodSheet(f){
         <label class="toggle"><input type="checkbox" name="tup" ${f.kind === 'tup' ? 'checked' : ''}><span><b>C'est un reste</b><span>Affiche depuis combien de temps il est au frigo.</span></span></label>
         <div class="field"><label for="f-put">Mis au frigo le</label><input id="f-put" name="put" type="date" value="${esc(f.putOn || '')}"></div>
       </div></details>
-      <button type="button" class="btn danger wide" id="f-del">Fini (mangé ou jeté)</button>`,
+      <button type="button" class="btn danger wide" id="f-del">${f.packs > 1 ? 'Tous les paquets sont finis' : 'Fini (mangé ou jeté)'}</button>`,
     foot: `<button type="button" class="btn grow" data-act="close">Annuler</button><button type="submit" class="btn primary grow">Enregistrer</button>`,
     onSubmit: async form => {
       const name = form.name.value.trim().slice(0,80); if (!name) return;
       const data = {name, place: form.place.value, exp: noExp(form.place.value, form.tup.checked) ? null : S.cal ? S.cal.sel : (f.exp || null), putOn: form.put.value || null, kind: form.tup.checked ? 'tup' : null};
+      const n = parseInt(form.packs.value, 10) || 0;
+      if (n > 0 || f.packs) Object.assign(data, n > 0 ? {packs: clampPk(n), perPack: clampPk(form.per.value)} : {packs: null, perPack: null});
       closeSheet();
       await run(db.collection('food').doc(f.id).update(data));
     }
   });
   const form = $('#sheet form');
-  form.addEventListener('change', () => { $('#f-exp-box').hidden = noExp(form.place.value, form.tup.checked); });
-  $('#f-del').addEventListener('click', () => { closeSheet(); eat(f.id); });
+  form.addEventListener('change', () => { $('#f-exp-box').hidden = noExp(form.place.value, form.tup.checked); $('#f-packs-box').hidden = !f.packs && form.place.value !== 'congel'; });
+  $('#f-del').addEventListener('click', () => { closeSheet(); eat(f.id, null, true); });
 }
 
 /* ---------- shop actions ---------- */
@@ -1064,6 +1110,8 @@ document.addEventListener('click', e => {
   else if (a === 'place'){ S.place = b.dataset.v; render(); }
   else if (a === 'tup'){ S.tup = !S.tup; S.tupDay = 0; render(); }
   else if (a === 'tupday'){ S.tupDay = Number(b.dataset.v) || 0; render(); }
+  else if (a === 'packs'){ S.packs = !S.packs; render(); }
+  else if (a === 'pk'){ const k = b.dataset.k === 'pkN' ? 'pkN' : 'pkPer'; S[k] = clampPk(S[k] + Number(b.dataset.v)); render(); }
   else if (a === 'quick-tomorrow'){ const names = needNames(); if (names) commitAdd(names, shiftDays(todayYmd(), 1)); }
   else if (a === 'open-cal') openAddCalendar();
   else if (a === 'add-nodate'){ const names = splitNames($('#food-name').value); closeSheet(); if (names.length) commitAdd(names, null); }
